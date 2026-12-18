@@ -4,13 +4,13 @@ use std::sync::{
 };
 use std::{thread, time::Duration};
 
+use ab_glyph::{Font, FontRef, ScaleFont, point};
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use elgato_streamdeck::{
     StreamDeck, StreamDeckInput, images::convert_image_with_format, info::Kind, list_devices,
     new_hidapi,
 };
-use font8x8::legacy::BASIC_LEGACY;
 use image::{Rgb, RgbImage, imageops};
 
 const KEY_SIZE: u32 = 72;
@@ -98,12 +98,18 @@ fn main() -> Result<()> {
 
     println!("Connected to Stream Deck {kind:?}. Displaying local time; Ctrl+C to stop.");
     let touchscreen = *kind == Kind::Plus;
+    let font = FontRef::try_from_slice(include_bytes!("../assets/FiraSans-Regular.ttf"))
+        .context("Failed to load the bundled Fira Sans font")?;
     let mut previous = Vec::new();
     let mut colour = ColourCycle::default();
     while running.load(Ordering::Relaxed) {
         let now = Local::now();
         let tiles = if touchscreen {
-            vec![render_touchscreen(now.naive_local(), COLOURS[colour.index])]
+            vec![render_touchscreen(
+                &font,
+                now.naive_local(),
+                COLOURS[colour.index],
+            )]
         } else {
             key_images(&render_clock(now.time(), COLOURS[colour.index]))
         };
@@ -156,16 +162,18 @@ fn write_touchscreen(deck: &StreamDeck, image: &RgbImage) -> Result<()> {
         .context("Failed to send the touchscreen image over USB")
 }
 
-fn render_touchscreen(timestamp: NaiveDateTime, colour: Rgb<u8>) -> RgbImage {
+fn render_touchscreen(font: &FontRef<'_>, timestamp: NaiveDateTime, colour: Rgb<u8>) -> RgbImage {
     let mut canvas = RgbImage::from_pixel(TOUCH_WIDTH, TOUCH_HEIGHT, BACKGROUND);
     let clock_height = TOUCH_HEIGHT - 2 * TOUCH_PADDING;
-    let clock = imageops::resize(
-        &render_clock(timestamp.time(), colour),
+    let clock = render_text(
+        font,
+        &timestamp.format("%H:%M").to_string(),
         clock_height * 3,
         clock_height,
-        imageops::FilterType::Nearest,
+        colour,
+        !timestamp.second().is_multiple_of(2),
     );
-    let date = render_date(timestamp.date(), colour);
+    let date = render_date(font, timestamp.date(), colour);
     let gap = 40;
     let left = (TOUCH_WIDTH - clock.width() - gap - date.width()) / 2;
     imageops::replace(
@@ -183,25 +191,61 @@ fn render_touchscreen(timestamp: NaiveDateTime, colour: Rgb<u8>) -> RgbImage {
     canvas
 }
 
-fn render_date(date: NaiveDate, colour: Rgb<u8>) -> RgbImage {
-    let text = date.format("%a %d %b %Y").to_string();
-    let scale = 3;
-    let mut image = RgbImage::from_pixel(text.len() as u32 * 8 * scale, 8 * scale, BACKGROUND);
-    for (column, character) in text.bytes().enumerate() {
-        for (row, bits) in BASIC_LEGACY[usize::from(character)].iter().enumerate() {
-            for bit in 0..8 {
-                if bits & (1 << bit) != 0 {
-                    for y in 0..scale {
-                        for x in 0..scale {
-                            image.put_pixel(
-                                (column as u32 * 8 + bit) * scale + x,
-                                row as u32 * scale + y,
-                                colour,
-                            );
-                        }
-                    }
+fn render_date(font: &FontRef<'_>, date: NaiveDate, colour: Rgb<u8>) -> RgbImage {
+    render_text(
+        font,
+        &date.format("%a %d %b %Y").to_string(),
+        360,
+        40,
+        colour,
+        false,
+    )
+}
+
+fn render_text(
+    font: &FontRef<'_>,
+    text: &str,
+    width: u32,
+    height: u32,
+    colour: Rgb<u8>,
+    hide_colon: bool,
+) -> RgbImage {
+    let scaled = font.as_scaled(height as f32);
+    let text_width: f32 = text
+        .chars()
+        .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+        .sum();
+    let scaled = font.as_scaled(height as f32 * (width as f32 / text_width).min(1.0));
+    let text_width: f32 = text
+        .chars()
+        .map(|c| scaled.h_advance(scaled.glyph_id(c)))
+        .sum();
+    let mut cursor = (width as f32 - text_width) / 2.0;
+    let baseline = (height as f32 - scaled.height()) / 2.0 + scaled.ascent();
+    let mut image = RgbImage::from_pixel(width, height, BACKGROUND);
+    for character in text.chars() {
+        let mut glyph = scaled.scaled_glyph(character);
+        glyph.position = point(cursor, baseline);
+        cursor += scaled.h_advance(glyph.id);
+        // Keep the colon's advance even while it is hidden so the digits do not move.
+        if hide_colon && character == ':' {
+            continue;
+        }
+        if let Some(outlined) = scaled.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|x, y, coverage| {
+                let x = bounds.min.x as i32 + x as i32;
+                let y = bounds.min.y as i32 + y as i32;
+                if x >= 0 && y >= 0 && x < width as i32 && y < height as i32 {
+                    image.put_pixel(
+                        x as u32,
+                        y as u32,
+                        Rgb(colour
+                            .0
+                            .map(|channel| (f32::from(channel) * coverage).round() as u8)),
+                    );
                 }
-            }
+            });
         }
     }
     image
@@ -270,6 +314,10 @@ fn key_images(canvas: &RgbImage) -> Vec<RgbImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn font() -> FontRef<'static> {
+        FontRef::try_from_slice(include_bytes!("../assets/FiraSans-Regular.ttf")).unwrap()
+    }
 
     #[test]
     fn clock_renders_leading_zero_and_day_boundaries() {
@@ -399,41 +447,57 @@ mod tests {
 
     #[test]
     fn touchscreen_timestamp_has_padding_and_preserves_colour_and_blinking() {
+        let font = font();
         let colour = COLOURS[1];
         let date = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
-        let even = render_touchscreen(date.and_hms_opt(12, 34, 0).unwrap(), colour);
-        let odd = render_touchscreen(date.and_hms_opt(12, 34, 1).unwrap(), colour);
+        let even = render_touchscreen(&font, date.and_hms_opt(12, 34, 0).unwrap(), colour);
+        let odd = render_touchscreen(&font, date.and_hms_opt(12, 34, 1).unwrap(), colour);
         assert_eq!(even.dimensions(), (800, 100));
-        let mut lit_columns = [false; 5];
+        let mut clock_lit = false;
         let mut date_lit = false;
+        let mut clock_smoothed = false;
+        let mut date_smoothed = false;
         let mut changed = 0;
+        let mut blink_left = TOUCH_WIDTH;
+        let mut blink_right = 0;
         for (x, y, pixel) in even.enumerate_pixels() {
-            assert!(*pixel == BACKGROUND || *pixel == colour);
+            for channel in 0..3 {
+                assert!(pixel[channel] <= colour[channel]);
+            }
             if !(10..90).contains(&y) {
                 assert_eq!(*pixel, BACKGROUND, "need 10px top and bottom padding");
             }
-            if *pixel == colour {
+            if *pixel != BACKGROUND {
                 assert!((80..720).contains(&x), "timestamp must be centered");
                 if x < 320 {
-                    lit_columns[((x - 80) / 48) as usize] = true;
+                    clock_lit = true;
+                    clock_smoothed |= *pixel != colour;
                 } else {
                     assert!((360..720).contains(&x));
                     date_lit = true;
+                    date_smoothed |= *pixel != colour;
                 }
             }
             if pixel != odd.get_pixel(x, y) {
-                assert!((176..224).contains(&x), "only the colon should blink");
+                assert!((80..320).contains(&x), "date must not blink");
                 assert_eq!(*odd.get_pixel(x, y), BACKGROUND);
+                blink_left = blink_left.min(x);
+                blink_right = blink_right.max(x);
                 changed += 1;
             }
         }
-        assert!(lit_columns.into_iter().all(|lit| lit));
-        assert!(date_lit);
+        assert!(clock_lit && date_lit);
+        assert!(
+            clock_smoothed && date_smoothed,
+            "both fonts must be anti-aliased"
+        );
         assert!(changed > 0);
+        assert!(blink_right - blink_left < 30, "only the colon should blink");
     }
 
     #[test]
     fn touchscreen_date_updates_weekday_day_month_and_year() {
+        let font = font();
         let before = NaiveDate::from_ymd_opt(2026, 12, 31)
             .unwrap()
             .and_hms_opt(0, 0, 0)
@@ -442,19 +506,25 @@ mod tests {
             .unwrap()
             .and_hms_opt(0, 0, 0)
             .unwrap();
-        let before = render_touchscreen(before, INK);
-        let after = render_touchscreen(after, INK);
+        assert_eq!(
+            render_date(&font, before.date(), INK),
+            render_text(&font, "Thu 31 Dec 2026", 360, 40, INK, false),
+        );
+        assert_eq!(
+            render_date(&font, after.date(), INK),
+            render_text(&font, "Fri 01 Jan 2027", 360, 40, INK, false),
+        );
+        let before = render_touchscreen(&font, before, INK);
+        let after = render_touchscreen(&font, after, INK);
         assert_eq!(
             imageops::crop_imm(&before, 80, 10, 240, 80).to_image(),
             imageops::crop_imm(&after, 80, 10, 240, 80).to_image(),
             "date changes must not affect clock digits",
         );
-        for (offset, length) in [(0, 3), (4, 2), (7, 3), (11, 4)] {
-            assert_ne!(
-                imageops::crop_imm(&before, 360 + offset * 24, 38, length * 24, 24).to_image(),
-                imageops::crop_imm(&after, 360 + offset * 24, 38, length * 24, 24).to_image(),
-                "each date field must reflect the new date",
-            );
-        }
+        assert_ne!(
+            imageops::crop_imm(&before, 360, 30, 360, 40).to_image(),
+            imageops::crop_imm(&after, 360, 30, 360, 40).to_image(),
+            "date must reflect the new day",
+        );
     }
 }

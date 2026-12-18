@@ -8,10 +8,12 @@ A Rust clock that automatically detects either supported Elgato Stream Deck:
   Holding the key does not repeat; release and press again to advance.
 - **Stream Deck +** (USB `0fd9:0084`): displays the clock alongside the local date
   (e.g. `Fri 18 Dec 2026`), centered together on the 800-by-100 touch strip with
-  10 pixels of top and bottom padding. Key images are left untouched. Tap anywhere on the
+  at least 10 pixels of top and bottom padding. Time and date use smooth,
+  anti-aliased Fira Sans. Key images are left untouched. Tap anywhere on the
   strip to cycle colours; long presses, swipes, keys, and knobs are ignored.
 
-Both display local, 24-hour `HH:MM` in seven-segment digits with a blinking colon.
+Both display local, 24-hour `HH:MM` with a blinking colon; the MK.2 retains its
+seven-segment digits.
 Brightness is left unchanged. Colours cycle through cyan, pink, amber, green, purple, and white.
 The selected colour applies to the digits, colon, and date and resets to cyan on restart.
 
@@ -67,3 +69,7 @@ cargo fmt --check
 Tests check clock digits at day boundaries, colon blinking, and the pixel-to-key
 mapping, plus colour rendering, press/release and touchscreen colour cycling,
 touch-strip padding, and date rollover, without requiring USB hardware.
+
+Fira Sans is bundled in `assets/` and embedded in the binary, so no system font
+installation is needed. Its SIL Open Font License is included in
+[`assets/FiraSans-LICENSE.txt`](assets/FiraSans-LICENSE.txt).
