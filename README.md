@@ -17,6 +17,53 @@ seven-segment digits.
 Brightness is left unchanged. Colours cycle through cyan, pink, amber, green, purple, and white.
 The selected colour applies to the digits, colon, and date and resets to cyan on restart.
 
+## Install on CachyOS / Arch Linux
+
+Requires a Rust toolchain, `base-devel` (including `make`, `makepkg`, and a C
+compiler), `pkgconf`, and `systemd-libs`. Build as your regular user, not root:
+
+```sh
+make install
+```
+
+This builds an optimized release binary, creates a native pacman package under
+`target/package/`, and prompts for administrator approval to install it with
+`pacman -U`. The package contains the application, a systemd **user** service,
+USB-access rules for both models, documentation, and the bundled font licence.
+The installed application needs neither Cargo, a source checkout, nor system
+fonts; it uses the standard system libraries declared as package dependencies.
+`make build` builds just the standalone binary at `target/release/stream-deck-clock`;
+`make package` creates the package without installing it. Re-run `make install`
+after changing the application to update the installed package, then `make restart`.
+
+Reconnect the Stream Deck after the first installation so its USB-access rule
+takes effect, and close any other running copy of the clock. Then:
+
+```sh
+make start       # Start in the background and enable at future logins
+make status     # Inspect the service
+make logs       # Follow its journal (Ctrl+C exits the log viewer only)
+make restart    # Restart after an update or to change connected models
+make stop       # Stop and disable automatic startup
+```
+
+The service runs as your user, not root, and starts at login, not before login.
+USB access is granted to the active local desktop user. If the device is absent
+or disconnected, the service retries every five seconds until it can connect.
+Stopping the service clears the clock display. Service restarts reset the colour.
+
+These controls also work outside the checkout:
+
+```sh
+systemctl --user enable --now stream-deck-clock.service
+systemctl --user status stream-deck-clock.service
+journalctl --user -u stream-deck-clock.service -f
+systemctl --user disable --now stream-deck-clock.service
+```
+
+To uninstall, stop and disable the service first, then run
+`sudo -A pacman -R stream-deck-clock` and `systemctl --user daemon-reload`.
+
 ## Run
 
 With Rust installed and the Stream Deck connected:

@@ -342,18 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust-stream-deck"
-version = "0.1.0"
-dependencies = [
- "ab_glyph",
- "anyhow",
- "chrono",
- "ctrlc",
- "elgato-streamdeck",
- "image",
-]
-
-[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -370,6 +358,18 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "stream-deck-clock"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "chrono",
+ "ctrlc",
+ "elgato-streamdeck",
+ "image",
+]
 
 [[package]]
 name = "syn"

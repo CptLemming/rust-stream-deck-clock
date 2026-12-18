@@ -64,7 +64,7 @@ fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!(
                     "Stream Deck clock (MK.2 and +)\n\n\
-                     Usage: rust-stream-deck [--once]\n\n\
+                     Usage: stream-deck-clock [--once]\n\n\
                      Displays local 24-hour time on MK.2 keys or the + touch strip.\n\
                      The + also displays the local date.\n\
                      Cycle colours with the MK.2 top-left key or a tap on the + touch strip.\n\

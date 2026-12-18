@@ -1,0 +1,28 @@
+# Packages the release binary staged by `make package`.
+pkgname=stream-deck-clock
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local clock for Elgato Stream Deck MK.2 keys and Stream Deck + touch strips'
+arch=('x86_64' 'aarch64')
+depends=('glibc' 'gcc-libs' 'systemd-libs')
+options=('!debug')
+source=(
+    'stream-deck-clock'
+    'stream-deck-clock.service'
+    '70-stream-deck-clock.rules'
+    'README.md'
+    'FiraSans-LICENSE.txt'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+package() {
+    install -Dm755 "$srcdir/stream-deck-clock" "$pkgdir/usr/bin/stream-deck-clock"
+    install -Dm644 "$srcdir/stream-deck-clock.service" \
+        "$pkgdir/usr/lib/systemd/user/stream-deck-clock.service"
+    install -Dm644 "$srcdir/70-stream-deck-clock.rules" \
+        "$pkgdir/usr/lib/udev/rules.d/70-stream-deck-clock.rules"
+    install -Dm644 "$srcdir/README.md" \
+        "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 "$srcdir/FiraSans-LICENSE.txt" \
+        "$pkgdir/usr/share/licenses/$pkgname/FiraSans-LICENSE.txt"
+}
