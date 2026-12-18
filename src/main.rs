@@ -5,11 +5,12 @@ use std::sync::{
 use std::{thread, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use chrono::{Local, NaiveTime, Timelike};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use elgato_streamdeck::{
     StreamDeck, StreamDeckInput, images::convert_image_with_format, info::Kind, list_devices,
     new_hidapi,
 };
+use font8x8::legacy::BASIC_LEGACY;
 use image::{Rgb, RgbImage, imageops};
 
 const KEY_SIZE: u32 = 72;
@@ -17,6 +18,7 @@ const COLUMNS: u32 = 5;
 const ROWS: u32 = 3;
 const TOUCH_WIDTH: u32 = 800;
 const TOUCH_HEIGHT: u32 = 100;
+const TOUCH_PADDING: u32 = 10;
 const INK: Rgb<u8> = Rgb([50, 220, 255]);
 const COLOURS: [Rgb<u8>; 6] = [
     INK,
@@ -64,6 +66,7 @@ fn main() -> Result<()> {
                     "Stream Deck clock (MK.2 and +)\n\n\
                      Usage: rust-stream-deck [--once]\n\n\
                      Displays local 24-hour time on MK.2 keys or the + touch strip.\n\
+                     The + also displays the local date.\n\
                      Cycle colours with the MK.2 top-left key or a tap on the + touch strip.\n\
                      --once  Write one frame and exit, leaving it displayed.\n\
                      Ctrl+C clears the clock display and exits."
@@ -98,11 +101,11 @@ fn main() -> Result<()> {
     let mut previous = Vec::new();
     let mut colour = ColourCycle::default();
     while running.load(Ordering::Relaxed) {
-        let now = Local::now().time();
+        let now = Local::now();
         let tiles = if touchscreen {
-            vec![render_touchscreen(now, COLOURS[colour.index])]
+            vec![render_touchscreen(now.naive_local(), COLOURS[colour.index])]
         } else {
-            key_images(&render_clock(now, COLOURS[colour.index]))
+            key_images(&render_clock(now.time(), COLOURS[colour.index]))
         };
         for (key, tile) in tiles.iter().enumerate() {
             if previous.get(key) != Some(tile) {
@@ -153,21 +156,55 @@ fn write_touchscreen(deck: &StreamDeck, image: &RgbImage) -> Result<()> {
         .context("Failed to send the touchscreen image over USB")
 }
 
-fn render_touchscreen(time: NaiveTime, colour: Rgb<u8>) -> RgbImage {
+fn render_touchscreen(timestamp: NaiveDateTime, colour: Rgb<u8>) -> RgbImage {
     let mut canvas = RgbImage::from_pixel(TOUCH_WIDTH, TOUCH_HEIGHT, BACKGROUND);
+    let clock_height = TOUCH_HEIGHT - 2 * TOUCH_PADDING;
     let clock = imageops::resize(
-        &render_clock(time, colour),
-        TOUCH_HEIGHT * 3,
-        TOUCH_HEIGHT,
+        &render_clock(timestamp.time(), colour),
+        clock_height * 3,
+        clock_height,
         imageops::FilterType::Nearest,
     );
+    let date = render_date(timestamp.date(), colour);
+    let gap = 40;
+    let left = (TOUCH_WIDTH - clock.width() - gap - date.width()) / 2;
     imageops::replace(
         &mut canvas,
         &clock,
-        i64::from((TOUCH_WIDTH - clock.width()) / 2),
-        0,
+        i64::from(left),
+        i64::from(TOUCH_PADDING),
+    );
+    imageops::replace(
+        &mut canvas,
+        &date,
+        i64::from(left + clock.width() + gap),
+        i64::from((TOUCH_HEIGHT - date.height()) / 2),
     );
     canvas
+}
+
+fn render_date(date: NaiveDate, colour: Rgb<u8>) -> RgbImage {
+    let text = date.format("%a %d %b %Y").to_string();
+    let scale = 3;
+    let mut image = RgbImage::from_pixel(text.len() as u32 * 8 * scale, 8 * scale, BACKGROUND);
+    for (column, character) in text.bytes().enumerate() {
+        for (row, bits) in BASIC_LEGACY[usize::from(character)].iter().enumerate() {
+            for bit in 0..8 {
+                if bits & (1 << bit) != 0 {
+                    for y in 0..scale {
+                        for x in 0..scale {
+                            image.put_pixel(
+                                (column as u32 * 8 + bit) * scale + x,
+                                row as u32 * scale + y,
+                                colour,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    image
 }
 
 fn render_clock(time: NaiveTime, colour: Rgb<u8>) -> RgbImage {
@@ -361,26 +398,63 @@ mod tests {
     }
 
     #[test]
-    fn touchscreen_clock_is_centered_and_preserves_colour_and_blinking() {
+    fn touchscreen_timestamp_has_padding_and_preserves_colour_and_blinking() {
         let colour = COLOURS[1];
-        let even = render_touchscreen(NaiveTime::from_hms_opt(12, 34, 0).unwrap(), colour);
-        let odd = render_touchscreen(NaiveTime::from_hms_opt(12, 34, 1).unwrap(), colour);
+        let date = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let even = render_touchscreen(date.and_hms_opt(12, 34, 0).unwrap(), colour);
+        let odd = render_touchscreen(date.and_hms_opt(12, 34, 1).unwrap(), colour);
         assert_eq!(even.dimensions(), (800, 100));
         let mut lit_columns = [false; 5];
+        let mut date_lit = false;
         let mut changed = 0;
         for (x, y, pixel) in even.enumerate_pixels() {
             assert!(*pixel == BACKGROUND || *pixel == colour);
+            if !(10..90).contains(&y) {
+                assert_eq!(*pixel, BACKGROUND, "need 10px top and bottom padding");
+            }
             if *pixel == colour {
-                assert!((250..550).contains(&x), "clock must be centered");
-                lit_columns[((x - 250) / 60) as usize] = true;
+                assert!((80..720).contains(&x), "timestamp must be centered");
+                if x < 320 {
+                    lit_columns[((x - 80) / 48) as usize] = true;
+                } else {
+                    assert!((360..720).contains(&x));
+                    date_lit = true;
+                }
             }
             if pixel != odd.get_pixel(x, y) {
-                assert!((370..430).contains(&x), "only the colon should blink");
+                assert!((176..224).contains(&x), "only the colon should blink");
                 assert_eq!(*odd.get_pixel(x, y), BACKGROUND);
                 changed += 1;
             }
         }
         assert!(lit_columns.into_iter().all(|lit| lit));
+        assert!(date_lit);
         assert!(changed > 0);
+    }
+
+    #[test]
+    fn touchscreen_date_updates_weekday_day_month_and_year() {
+        let before = NaiveDate::from_ymd_opt(2026, 12, 31)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let after = NaiveDate::from_ymd_opt(2027, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let before = render_touchscreen(before, INK);
+        let after = render_touchscreen(after, INK);
+        assert_eq!(
+            imageops::crop_imm(&before, 80, 10, 240, 80).to_image(),
+            imageops::crop_imm(&after, 80, 10, 240, 80).to_image(),
+            "date changes must not affect clock digits",
+        );
+        for (offset, length) in [(0, 3), (4, 2), (7, 3), (11, 4)] {
+            assert_ne!(
+                imageops::crop_imm(&before, 360 + offset * 24, 38, length * 24, 24).to_image(),
+                imageops::crop_imm(&after, 360 + offset * 24, 38, length * 24, 24).to_image(),
+                "each date field must reflect the new date",
+            );
+        }
     }
 }

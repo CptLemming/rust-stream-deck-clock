@@ -6,13 +6,14 @@ A Rust clock that automatically detects either supported Elgato Stream Deck:
   Each character occupies one column; physical key gaps interrupt the digits.
   All 15 key images are replaced. Press the top-left key to cycle colours.
   Holding the key does not repeat; release and press again to advance.
-- **Stream Deck +** (USB `0fd9:0084`): displays the clock centered on the
-  800-by-100 touch strip only. Key images are left untouched. Tap anywhere on the
+- **Stream Deck +** (USB `0fd9:0084`): displays the clock alongside the local date
+  (e.g. `Fri 18 Dec 2026`), centered together on the 800-by-100 touch strip with
+  10 pixels of top and bottom padding. Key images are left untouched. Tap anywhere on the
   strip to cycle colours; long presses, swipes, keys, and knobs are ignored.
 
 Both display local, 24-hour `HH:MM` in seven-segment digits with a blinking colon.
 Brightness is left unchanged. Colours cycle through cyan, pink, amber, green, purple, and white.
-The selected colour applies to both digits and colon and resets to cyan on restart.
+The selected colour applies to the digits, colon, and date and resets to cyan on restart.
 
 ## Run
 
@@ -65,4 +66,4 @@ cargo fmt --check
 
 Tests check clock digits at day boundaries, colon blinking, and the pixel-to-key
 mapping, plus colour rendering, press/release and touchscreen colour cycling,
-and touch-strip layout, without requiring USB hardware.
+touch-strip padding, and date rollover, without requiring USB hardware.

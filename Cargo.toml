@@ -8,4 +8,5 @@ anyhow = "1"
 chrono = "0.4"
 ctrlc = "3"
 elgato-streamdeck = "0.14"
+font8x8 = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg"] }
