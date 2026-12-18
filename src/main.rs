@@ -6,12 +6,17 @@ use std::{thread, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use chrono::{Local, NaiveTime, Timelike};
-use elgato_streamdeck::{StreamDeck, StreamDeckInput, info::Kind, list_devices, new_hidapi};
+use elgato_streamdeck::{
+    StreamDeck, StreamDeckInput, images::convert_image_with_format, info::Kind, list_devices,
+    new_hidapi,
+};
 use image::{Rgb, RgbImage, imageops};
 
 const KEY_SIZE: u32 = 72;
 const COLUMNS: u32 = 5;
 const ROWS: u32 = 3;
+const TOUCH_WIDTH: u32 = 800;
+const TOUCH_HEIGHT: u32 = 100;
 const INK: Rgb<u8> = Rgb([50, 220, 255]);
 const COLOURS: [Rgb<u8>; 6] = [
     INK,
@@ -30,14 +35,22 @@ struct ColourCycle {
 }
 
 impl ColourCycle {
-    fn handle_input(&mut self, input: StreamDeckInput) {
-        if let StreamDeckInput::ButtonStateChange(buttons) = input {
-            let pressed = buttons[0];
-            if pressed && !self.top_left_down {
-                self.index = (self.index + 1) % COLOURS.len();
+    fn handle_input(&mut self, kind: Kind, input: StreamDeckInput) {
+        match (kind, input) {
+            (Kind::Mk2, StreamDeckInput::ButtonStateChange(buttons)) => {
+                let pressed = buttons[0];
+                if pressed && !self.top_left_down {
+                    self.advance();
+                }
+                self.top_left_down = pressed;
             }
-            self.top_left_down = pressed;
+            (Kind::Plus, StreamDeckInput::TouchScreenPress(..)) => self.advance(),
+            _ => {}
         }
+    }
+
+    fn advance(&mut self) {
+        self.index = (self.index + 1) % COLOURS.len();
     }
 }
 
@@ -48,12 +61,12 @@ fn main() -> Result<()> {
             "--once" => once = true,
             "--help" | "-h" => {
                 println!(
-                    "Stream Deck MK.2 clock\n\n\
+                    "Stream Deck clock (MK.2 and +)\n\n\
                      Usage: rust-stream-deck [--once]\n\n\
-                     Displays local 24-hour time across all 15 keys.\n\
-                     Press the top-left key to cycle colours.\n\
+                     Displays local 24-hour time on MK.2 keys or the + touch strip.\n\
+                     Cycle colours with the MK.2 top-left key or a tap on the + touch strip.\n\
                      --once  Write one frame and exit, leaving it displayed.\n\
-                     Ctrl+C clears the keys and exits."
+                     Ctrl+C clears the clock display and exits."
                 );
                 return Ok(());
             }
@@ -64,12 +77,12 @@ fn main() -> Result<()> {
     let hid = new_hidapi().context("Failed to initialize USB HID access")?;
     let devices: Vec<_> = list_devices(&hid)
         .into_iter()
-        .filter(|(kind, _)| *kind == Kind::Mk2)
+        .filter(|(kind, _)| matches!(kind, Kind::Mk2 | Kind::Plus))
         .collect();
     let (kind, serial) = match devices.as_slice() {
         [device] => device,
-        [] => bail!("No Stream Deck MK.2 found. Check its USB connection."),
-        _ => bail!("Multiple Stream Deck MK.2 devices found; connect only the one to use."),
+        [] => bail!("No supported Stream Deck found (MK.2 or +). Check its USB connection."),
+        _ => bail!("Multiple supported Stream Deck devices found; connect only the one to use."),
     };
     let deck = StreamDeck::connect(&hid, *kind, serial).context(
         "Cannot open the Stream Deck. Close other Stream Deck apps and check USB permissions \
@@ -80,16 +93,25 @@ fn main() -> Result<()> {
     ctrlc::set_handler(move || signal_running.store(false, Ordering::Relaxed))
         .context("Failed to install Ctrl+C handler")?;
 
-    println!("Connected to Stream Deck MK.2. Displaying local time; Ctrl+C to stop.");
+    println!("Connected to Stream Deck {kind:?}. Displaying local time; Ctrl+C to stop.");
+    let touchscreen = *kind == Kind::Plus;
     let mut previous = Vec::new();
     let mut colour = ColourCycle::default();
     while running.load(Ordering::Relaxed) {
         let now = Local::now().time();
-        let tiles = key_images(&render_clock(now, COLOURS[colour.index]));
+        let tiles = if touchscreen {
+            vec![render_touchscreen(now, COLOURS[colour.index])]
+        } else {
+            key_images(&render_clock(now, COLOURS[colour.index]))
+        };
         for (key, tile) in tiles.iter().enumerate() {
             if previous.get(key) != Some(tile) {
-                deck.set_button_image(u8::try_from(key)?, tile.clone().into())
-                    .with_context(|| format!("Failed to update key {key}"))?;
+                if touchscreen {
+                    write_touchscreen(&deck, tile)?;
+                } else {
+                    deck.set_button_image(u8::try_from(key)?, tile.clone().into())
+                        .with_context(|| format!("Failed to update key {key}"))?;
+                }
             }
         }
         deck.flush()
@@ -100,16 +122,52 @@ fn main() -> Result<()> {
         }
         previous = tiles;
         colour.handle_input(
+            *kind,
             deck.read_input(None)
-                .context("Failed to read Stream Deck buttons")?,
+                .context("Failed to read Stream Deck input")?,
         );
         thread::sleep(Duration::from_millis(100));
     }
-    deck.clear_all_button_images()
-        .context("Failed to clear the clock")?;
+    if touchscreen {
+        write_touchscreen(
+            &deck,
+            &RgbImage::from_pixel(TOUCH_WIDTH, TOUCH_HEIGHT, BACKGROUND),
+        )?;
+    } else {
+        deck.clear_all_button_images()
+            .context("Failed to clear the clock")?;
+    }
     deck.flush()
-        .context("Failed to send cleared keys over USB")?;
+        .context("Failed to send cleared display over USB")?;
     Ok(())
+}
+
+fn write_touchscreen(deck: &StreamDeck, image: &RgbImage) -> Result<()> {
+    let format = deck
+        .kind()
+        .lcd_image_format()
+        .context("Connected Stream Deck has no LCD image format")?;
+    let data = convert_image_with_format(format, image.clone().into())
+        .context("Failed to encode the touchscreen image")?;
+    deck.write_lcd_fill(&data)
+        .context("Failed to send the touchscreen image over USB")
+}
+
+fn render_touchscreen(time: NaiveTime, colour: Rgb<u8>) -> RgbImage {
+    let mut canvas = RgbImage::from_pixel(TOUCH_WIDTH, TOUCH_HEIGHT, BACKGROUND);
+    let clock = imageops::resize(
+        &render_clock(time, colour),
+        TOUCH_HEIGHT * 3,
+        TOUCH_HEIGHT,
+        imageops::FilterType::Nearest,
+    );
+    imageops::replace(
+        &mut canvas,
+        &clock,
+        i64::from((TOUCH_WIDTH - clock.width()) / 2),
+        0,
+    );
+    canvas
 }
 
 fn render_clock(time: NaiveTime, colour: Rgb<u8>) -> RgbImage {
@@ -253,16 +311,16 @@ mod tests {
     #[test]
     fn colours_cycle_once_per_press_and_wrap() {
         let mut colour = ColourCycle::default();
-        colour.handle_input(buttons(false, true));
+        colour.handle_input(Kind::Mk2, buttons(false, true));
         assert_eq!(colour.index, 0);
 
         for press in 1..=COLOURS.len() {
-            colour.handle_input(buttons(true, false));
+            colour.handle_input(Kind::Mk2, buttons(true, false));
             assert_eq!(colour.index, press % COLOURS.len());
-            colour.handle_input(StreamDeckInput::NoData);
-            colour.handle_input(buttons(true, true));
+            colour.handle_input(Kind::Mk2, StreamDeckInput::NoData);
+            colour.handle_input(Kind::Mk2, buttons(true, true));
             assert_eq!(colour.index, press % COLOURS.len());
-            colour.handle_input(buttons(false, true));
+            colour.handle_input(Kind::Mk2, buttons(false, true));
             assert_eq!(colour.index, press % COLOURS.len());
         }
     }
@@ -278,5 +336,51 @@ mod tests {
                 assert_eq!(*after, if *before == INK { colour } else { BACKGROUND });
             }
         }
+    }
+
+    #[test]
+    fn touchscreen_taps_cycle_colours_but_other_controls_do_not() {
+        let mut colour = ColourCycle::default();
+        for tap in 1..=COLOURS.len() {
+            colour.handle_input(Kind::Plus, StreamDeckInput::TouchScreenPress(400, 50));
+            assert_eq!(colour.index, tap % COLOURS.len());
+            for input in [
+                StreamDeckInput::NoData,
+                buttons(true, false),
+                buttons(false, false),
+                StreamDeckInput::TouchScreenLongPress(400, 50),
+                StreamDeckInput::TouchScreenSwipe((0, 50), (799, 50)),
+                StreamDeckInput::EncoderTwist(vec![1, 0, 0, 0]),
+            ] {
+                colour.handle_input(Kind::Plus, input);
+                assert_eq!(colour.index, tap % COLOURS.len());
+            }
+        }
+        colour.handle_input(Kind::Mk2, StreamDeckInput::TouchScreenPress(400, 50));
+        assert_eq!(colour.index, 0);
+    }
+
+    #[test]
+    fn touchscreen_clock_is_centered_and_preserves_colour_and_blinking() {
+        let colour = COLOURS[1];
+        let even = render_touchscreen(NaiveTime::from_hms_opt(12, 34, 0).unwrap(), colour);
+        let odd = render_touchscreen(NaiveTime::from_hms_opt(12, 34, 1).unwrap(), colour);
+        assert_eq!(even.dimensions(), (800, 100));
+        let mut lit_columns = [false; 5];
+        let mut changed = 0;
+        for (x, y, pixel) in even.enumerate_pixels() {
+            assert!(*pixel == BACKGROUND || *pixel == colour);
+            if *pixel == colour {
+                assert!((250..550).contains(&x), "clock must be centered");
+                lit_columns[((x - 250) / 60) as usize] = true;
+            }
+            if pixel != odd.get_pixel(x, y) {
+                assert!((370..430).contains(&x), "only the colon should blink");
+                assert_eq!(*odd.get_pixel(x, y), BACKGROUND);
+                changed += 1;
+            }
+        }
+        assert!(lit_columns.into_iter().all(|lit| lit));
+        assert!(changed > 0);
     }
 }

@@ -1,13 +1,17 @@
 # Stream Deck clock
 
-A Rust clock for the Elgato Stream Deck MK.2 (USB `0fd9:0080`).
-Displays local, 24-hour `HH:MM` in cyan seven-segment digits across the
-5-by-3 key grid, with a blinking colon. Each character occupies one column;
-the physical gaps between keys interrupt the digits. All 15 key images are
-replaced. Brightness is left unchanged.
+A Rust clock that automatically detects either supported Elgato Stream Deck:
 
-Press the top-left key to cycle through cyan, pink, amber, green, purple, and
-white. Holding the key does not repeat; release and press again to advance.
+- **MK.2** (USB `0fd9:0080`): displays the clock across the 5-by-3 key grid.
+  Each character occupies one column; physical key gaps interrupt the digits.
+  All 15 key images are replaced. Press the top-left key to cycle colours.
+  Holding the key does not repeat; release and press again to advance.
+- **Stream Deck +** (USB `0fd9:0084`): displays the clock centered on the
+  800-by-100 touch strip only. Key images are left untouched. Tap anywhere on the
+  strip to cycle colours; long presses, swipes, keys, and knobs are ignored.
+
+Both display local, 24-hour `HH:MM` in seven-segment digits with a blinking colon.
+Brightness is left unchanged. Colours cycle through cyan, pink, amber, green, purple, and white.
 The selected colour applies to both digits and colon and resets to cyan on restart.
 
 ## Run
@@ -18,31 +22,33 @@ With Rust installed and the Stream Deck connected:
 cargo run --release
 ```
 
-Keep the process running to update the clock. Ctrl+C clears all keys and exits.
-Only changed keys are sent to the device. USB failures are reported and stop
+Keep the process running to update the clock. Ctrl+C clears the clock display
+(MK.2 keys or + touch strip) and exits. Only changed images are sent to the device.
+USB failures are reported and stop
 the program; reconnect the device and restart if it is unplugged.
 Close other Stream Deck software before running.
 
-To write a single frame and exit (leaving that frame displayed, without button controls):
+To write a single frame and exit (leaving that frame displayed, without input controls):
 
 ```sh
 cargo run --release -- --once
 ```
 
-The program deliberately refuses to choose if multiple MK.2 devices are connected.
-Other models are not currently supported.
+Connect only one Stream Deck at a time. The program deliberately refuses to
+choose if multiple supported devices are connected. Other models are not currently supported.
 
 ## Linux setup
 
 Building requires a C toolchain, `pkg-config`, and libudev development headers.
 On Debian/Ubuntu these are provided by `build-essential pkg-config libudev-dev`.
 
-If opening the device fails with a permission error, add this narrowly scoped
-udev rule to `/etc/udev/rules.d/70-stream-deck-clock.rules` (requires administrator
+If opening the device fails with a permission error, add these narrowly scoped
+udev rules to `/etc/udev/rules.d/70-stream-deck-clock.rules` (requires administrator
 access):
 
 ```udev
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", ATTRS{idProduct}=="0080", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", ATTRS{idProduct}=="0084", TAG+="uaccess"
 ```
 
 Then run `sudo udevadm control --reload-rules`, unplug and reconnect the Stream
@@ -58,5 +64,5 @@ cargo fmt --check
 ```
 
 Tests check clock digits at day boundaries, colon blinking, and the pixel-to-key
-mapping, plus colour rendering and press/release colour cycling, without requiring
-USB hardware.
+mapping, plus colour rendering, press/release and touchscreen colour cycling,
+and touch-strip layout, without requiring USB hardware.
