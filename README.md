@@ -11,8 +11,9 @@ A Rust clock that automatically detects either supported Elgato Stream Deck:
   at least 10 pixels of top and bottom padding. Time and date use smooth,
   anti-aliased Fira Sans. The first three keys (top row, left to right) show
   previous-track, play/pause, and next-track icons and control host media playback.
-  Remaining keys are left untouched. Tap anywhere on the strip to cycle colours;
-  long presses, swipes, other keys, and knobs are ignored.
+  Key 4 shows host output volume and toggles mute; rotary 4 adjusts volume.
+  The bottom row is left untouched. Tap anywhere on the strip to cycle colours;
+  long presses, swipes, other keys, and other rotary controls are ignored.
 
 Both display local, 24-hour `HH:MM` with a blinking colon; the MK.2 retains its
 seven-segment digits.
@@ -41,12 +42,42 @@ When no compatible player is available, or its state cannot be read, the icons
 are dimmed and the clock keeps running. Unavailable players and media errors are
 reported to stderr/the service journal; the app keeps checking for players.
 Some players may not support skipping tracks. The MK.2 retains its clock-only
-behaviour. On the +, stopping clears only the touch strip and first three keys.
+behaviour. On the +, stopping clears only the touch strip and top-row keys.
+
+## Host audio (Stream Deck +)
+
+Key 4 shows the default PipeWire audio output's volume percentage, plus a speaker
+icon and `VOLUME` or `MUTED` label. Muted output is shown in amber, and its volume
+percentage remains visible. Press key 4 to toggle mute once per press.
+
+Turn rotary 4 clockwise to increase volume, or counterclockwise to decrease it,
+by **2 percentage points per notch**, limited to **0-100%**. Adjusting volume does
+not unmute the output. Pressing the rotary does nothing.
+
+This uses `libpulse-binding` with a persistent native connection to PulseAudio
+or PipeWire's PulseAudio-compatible server (`pipewire-pulse`). It controls the
+default output, not an individual application's volume or a live audio signal
+meter. There are no audio subprocesses or periodic volume queries.
+
+Volume, mute, and default-output changes are delivered through server
+subscriptions and reflected on the next display update. Commands are handled in
+order on a dedicated worker, using fresh host state and reading back the result.
+Channel balance is preserved when adjusting volume; the percentage represents
+the loudest output channel. If another application sets volume above 100%, the
+actual value is displayed; adjustments made here are still limited to 100%.
+
+Requires `libpulse` and a running PulseAudio-compatible server. On CachyOS,
+`pipewire-pulse` provides the server; WirePlumber and `wpctl` are not required by
+this application. If audio is unavailable, key 4 shows a dimmed `NO AUDIO` / `--%`
+display and errors are reported to stderr/the service journal. Operations have
+bounded waits, and the worker reconnects after five seconds without blocking
+the clock or media keys. The MK.2 is unchanged.
 
 ## Install on CachyOS / Arch Linux
 
 Requires a Rust toolchain, `base-devel` (including `make`, `makepkg`, and a C
-compiler), `pkgconf`, `systemd-libs`, and `dbus`. Build as your regular user, not root:
+compiler), `pkgconf`, `systemd-libs`, `dbus`, and `libpulse`.
+Build as your regular user, not root:
 
 ```sh
 make install
@@ -76,7 +107,8 @@ make stop       # Stop and disable automatic startup
 The service runs as your user, not root, and starts at login, not before login.
 USB access is granted to the active local desktop user. If the device is absent
 or disconnected, the service retries every five seconds until it can connect.
-Stopping the service clears the clock display and + media keys. Service restarts reset the colour.
+Stopping the service clears the clock display and + top-row controls, without
+changing host volume or mute state. Service restarts reset the colour.
 
 These controls also work outside the checkout:
 
@@ -99,7 +131,8 @@ cargo run --release
 ```
 
 Keep the process running to update the clock. Ctrl+C clears the clock display
-(MK.2 keys or + touch strip and media keys) and exits. Only changed images are sent to the device.
+(MK.2 keys or + touch strip and top-row controls) and exits.
+Only changed images are sent to the device.
 USB failures are reported and stop
 the program; reconnect the device and restart if it is unplugged.
 Close other Stream Deck software before running.
@@ -115,9 +148,9 @@ choose if multiple supported devices are connected. Other models are not current
 
 ## Linux setup
 
-Building requires a C toolchain, `pkg-config`, and libudev and D-Bus development headers.
+Building requires a C toolchain, `pkg-config`, and libudev, D-Bus, and libpulse development headers.
 On Debian/Ubuntu these are provided by
-`build-essential pkg-config libudev-dev libdbus-1-dev`.
+`build-essential pkg-config libudev-dev libdbus-1-dev libpulse-dev`.
 
 If opening the device fails with a permission error, add these narrowly scoped
 udev rules to `/etc/udev/rules.d/70-stream-deck-clock.rules` (requires administrator
@@ -143,11 +176,41 @@ cargo fmt --check
 Tests check clock digits at day boundaries, colon blinking, and the pixel-to-key
 mapping, plus colour rendering, press/release and touchscreen colour cycling,
 touch-strip padding, date rollover, media press/release handling, and playback-state
-icons, without requiring USB hardware.
+icons, plus native volume scaling, audio button/rotary mapping, volume bounds
+and channel balance, and volume/mute rendering, without requiring USB hardware or changing
+host audio settings.
 The MPRIS integration test starts its own private `dbus-daemon` and mock player to
 check command delivery, external state changes, player disappearance, and error
 recovery without touching your real media players. It requires `dbus-daemon`
 (provided by `dbus` on CachyOS/Arch).
+
+Two native audio tests are opt-in. The read-only desktop smoke test checks the
+audio worker against your current server without changing volume or mute:
+
+```sh
+cargo test native_worker_reads_host_state_and_stops_cleanly -- --ignored
+```
+
+For volume/mute commands and default-output subscriptions, start a separate
+virtual PipeWire server in one terminal (requires `pipewire`, `pipewire-pulse`,
+and `pw-metadata`). This fixture never loads physical audio devices:
+
+```sh
+runtime="$(mktemp -d --suffix=-pulse-test)"
+echo "$runtime"
+PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=clock-test PULSE_RUNTIME_PATH="$runtime" \
+  pipewire -c "$PWD/tests/fixtures/pipewire.conf"
+```
+
+In another terminal, substitute the printed directory:
+
+```sh
+STREAM_DECK_CLOCK_TEST_AUDIO_RUNTIME=/tmp/PRINTED-DIRECTORY-pulse-test \
+  cargo test native_commands_and_subscriptions_follow_host_audio_changes -- --ignored
+```
+
+Stop the test server with Ctrl+C afterward. The integration test changes only
+its two virtual outputs, not the desktop's audio settings.
 
 Fira Sans is bundled in `assets/` and embedded in the binary, so no system font
 installation is needed. Its SIL Open Font License is included in

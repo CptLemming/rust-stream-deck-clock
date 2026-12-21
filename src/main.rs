@@ -13,8 +13,10 @@ use elgato_streamdeck::{
 };
 use image::{Rgb, RgbImage, imageops};
 
+mod audio;
 mod media;
 
+use audio::AudioControls;
 use media::MediaControls;
 
 const KEY_SIZE: u32 = 72;
@@ -72,6 +74,7 @@ fn main() -> Result<()> {
                      Displays local 24-hour time on MK.2 keys or the + touch strip.\n\
                      The + also displays the local date.\n\
                      Its first three keys control previous track, play/pause, and next track.\n\
+                     Key 4 shows output volume and toggles mute; rotary 4 adjusts volume.\n\
                      Cycle colours with the MK.2 top-left key or a tap on the + touch strip.\n\
                      --once  Write one frame and exit, leaving it displayed.\n\
                      Ctrl+C clears the clock display and exits."
@@ -108,10 +111,15 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let mut audio = touchscreen.then(AudioControls::new).transpose()?;
+    if once && let Some(audio) = &mut audio {
+        audio.wait_for_initial_state();
+    }
     let font = FontRef::try_from_slice(include_bytes!("../assets/FiraSans-Regular.ttf"))
         .context("Failed to load the bundled Fira Sans font")?;
     let mut previous = Vec::new();
     let mut previous_media = Vec::new();
+    let mut previous_audio = None;
     let mut colour = ColourCycle::default();
     while running.load(Ordering::Relaxed) {
         let now = Local::now();
@@ -145,6 +153,15 @@ fn main() -> Result<()> {
             }
             previous_media = icons;
         }
+        if let Some(audio) = &mut audio {
+            audio.update();
+            let image = audio.image(&font);
+            if previous_audio.as_ref() != Some(&image) {
+                deck.set_button_image(3, image.clone().into())
+                    .context("Failed to update volume key")?;
+            }
+            previous_audio = Some(image);
+        }
         deck.flush()
             .context("Failed to send clock images over USB")?;
         if once {
@@ -158,11 +175,14 @@ fn main() -> Result<()> {
         if let Some(media) = &mut media {
             media.handle_input(&input);
         }
+        if let Some(audio) = &mut audio {
+            audio.handle_input(&input);
+        }
         colour.handle_input(*kind, input);
         thread::sleep(Duration::from_millis(100));
     }
     if touchscreen {
-        for key in 0..3 {
+        for key in 0..4 {
             deck.clear_button_image(key)
                 .with_context(|| format!("Failed to clear media key {key}"))?;
         }
