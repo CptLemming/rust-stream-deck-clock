@@ -10,3 +10,7 @@ chrono = "0.4"
 ctrlc = "3"
 elgato-streamdeck = "0.14"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg"] }
+mpris = "2.1"
+
+[dev-dependencies]
+dbus = "0.9"

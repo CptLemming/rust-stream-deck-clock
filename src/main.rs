@@ -13,6 +13,10 @@ use elgato_streamdeck::{
 };
 use image::{Rgb, RgbImage, imageops};
 
+mod media;
+
+use media::MediaControls;
+
 const KEY_SIZE: u32 = 72;
 const COLUMNS: u32 = 5;
 const ROWS: u32 = 3;
@@ -67,6 +71,7 @@ fn main() -> Result<()> {
                      Usage: stream-deck-clock [--once]\n\n\
                      Displays local 24-hour time on MK.2 keys or the + touch strip.\n\
                      The + also displays the local date.\n\
+                     Its first three keys control previous track, play/pause, and next track.\n\
                      Cycle colours with the MK.2 top-left key or a tap on the + touch strip.\n\
                      --once  Write one frame and exit, leaving it displayed.\n\
                      Ctrl+C clears the clock display and exits."
@@ -98,9 +103,15 @@ fn main() -> Result<()> {
 
     println!("Connected to Stream Deck {kind:?}. Displaying local time; Ctrl+C to stop.");
     let touchscreen = *kind == Kind::Plus;
+    let mut media = if touchscreen {
+        Some(MediaControls::new()?)
+    } else {
+        None
+    };
     let font = FontRef::try_from_slice(include_bytes!("../assets/FiraSans-Regular.ttf"))
         .context("Failed to load the bundled Fira Sans font")?;
     let mut previous = Vec::new();
+    let mut previous_media = Vec::new();
     let mut colour = ColourCycle::default();
     while running.load(Ordering::Relaxed) {
         let now = Local::now();
@@ -123,6 +134,17 @@ fn main() -> Result<()> {
                 }
             }
         }
+        if let Some(media) = &mut media {
+            media.update();
+            let icons = media.images();
+            for (key, icon) in icons.iter().enumerate() {
+                if previous_media.get(key) != Some(icon) {
+                    deck.set_button_image(u8::try_from(key)?, icon.clone().into())
+                        .with_context(|| format!("Failed to update media key {key}"))?;
+                }
+            }
+            previous_media = icons;
+        }
         deck.flush()
             .context("Failed to send clock images over USB")?;
         if once {
@@ -130,14 +152,20 @@ fn main() -> Result<()> {
             return Ok(());
         }
         previous = tiles;
-        colour.handle_input(
-            *kind,
-            deck.read_input(None)
-                .context("Failed to read Stream Deck input")?,
-        );
+        let input = deck
+            .read_input(None)
+            .context("Failed to read Stream Deck input")?;
+        if let Some(media) = &mut media {
+            media.handle_input(&input);
+        }
+        colour.handle_input(*kind, input);
         thread::sleep(Duration::from_millis(100));
     }
     if touchscreen {
+        for key in 0..3 {
+            deck.clear_button_image(key)
+                .with_context(|| format!("Failed to clear media key {key}"))?;
+        }
         write_touchscreen(
             &deck,
             &RgbImage::from_pixel(TOUCH_WIDTH, TOUCH_HEIGHT, BACKGROUND),

@@ -1,10 +1,10 @@
 # Packages the release binary staged by `make package`.
 pkgname=stream-deck-clock
 pkgver=0.1.0
-pkgrel=1
-pkgdesc='Local clock for Elgato Stream Deck MK.2 keys and Stream Deck + touch strips'
+pkgrel=2
+pkgdesc='Clock and media controls for Elgato Stream Deck MK.2 and Stream Deck +'
 arch=('x86_64' 'aarch64')
-depends=('glibc' 'gcc-libs' 'systemd-libs')
+depends=('glibc' 'gcc-libs' 'systemd-libs' 'dbus')
 options=('!debug')
 source=(
     'stream-deck-clock'

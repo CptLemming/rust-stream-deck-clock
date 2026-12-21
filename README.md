@@ -9,18 +9,44 @@ A Rust clock that automatically detects either supported Elgato Stream Deck:
 - **Stream Deck +** (USB `0fd9:0084`): displays the clock alongside the local date
   (e.g. `Fri 18 Dec 2026`), centered together on the 800-by-100 touch strip with
   at least 10 pixels of top and bottom padding. Time and date use smooth,
-  anti-aliased Fira Sans. Key images are left untouched. Tap anywhere on the
-  strip to cycle colours; long presses, swipes, keys, and knobs are ignored.
+  anti-aliased Fira Sans. The first three keys (top row, left to right) show
+  previous-track, play/pause, and next-track icons and control host media playback.
+  Remaining keys are left untouched. Tap anywhere on the strip to cycle colours;
+  long presses, swipes, other keys, and knobs are ignored.
 
 Both display local, 24-hour `HH:MM` with a blinking colon; the MK.2 retains its
 seven-segment digits.
 Brightness is left unchanged. Colours cycle through cyan, pink, amber, green, purple, and white.
 The selected colour applies to the digits, colon, and date and resets to cyan on restart.
 
+## Media controls (Stream Deck +)
+
+Media controls use MPRIS on your desktop session's D-Bus, supported by players
+such as Spotify, VLC, and browsers with media integration enabled. No `playerctl`,
+root access, or simulated keyboard input is needed.
+
+- Key 1: previous track.
+- Key 2: play/pause. Shows a **pause** icon while the host is playing, otherwise a
+  **play** icon. Host state is refreshed every 500 ms, including changes made
+  outside the app. A command triggers a refresh rather than guessing the new state.
+- Key 3: next track.
+
+Each press sends one command; holding a key does not repeat it. Icons are white
+and do not change with the clock colour. The active player is chosen using MPRIS:
+prefer a playing player, then a paused player, then one with track metadata, then
+the first available (alphabetical order breaks ties). Commands target the same
+player whose state is displayed.
+
+When no compatible player is available, or its state cannot be read, the icons
+are dimmed and the clock keeps running. Unavailable players and media errors are
+reported to stderr/the service journal; the app keeps checking for players.
+Some players may not support skipping tracks. The MK.2 retains its clock-only
+behaviour. On the +, stopping clears only the touch strip and first three keys.
+
 ## Install on CachyOS / Arch Linux
 
 Requires a Rust toolchain, `base-devel` (including `make`, `makepkg`, and a C
-compiler), `pkgconf`, and `systemd-libs`. Build as your regular user, not root:
+compiler), `pkgconf`, `systemd-libs`, and `dbus`. Build as your regular user, not root:
 
 ```sh
 make install
@@ -50,7 +76,7 @@ make stop       # Stop and disable automatic startup
 The service runs as your user, not root, and starts at login, not before login.
 USB access is granted to the active local desktop user. If the device is absent
 or disconnected, the service retries every five seconds until it can connect.
-Stopping the service clears the clock display. Service restarts reset the colour.
+Stopping the service clears the clock display and + media keys. Service restarts reset the colour.
 
 These controls also work outside the checkout:
 
@@ -73,7 +99,7 @@ cargo run --release
 ```
 
 Keep the process running to update the clock. Ctrl+C clears the clock display
-(MK.2 keys or + touch strip) and exits. Only changed images are sent to the device.
+(MK.2 keys or + touch strip and media keys) and exits. Only changed images are sent to the device.
 USB failures are reported and stop
 the program; reconnect the device and restart if it is unplugged.
 Close other Stream Deck software before running.
@@ -89,8 +115,9 @@ choose if multiple supported devices are connected. Other models are not current
 
 ## Linux setup
 
-Building requires a C toolchain, `pkg-config`, and libudev development headers.
-On Debian/Ubuntu these are provided by `build-essential pkg-config libudev-dev`.
+Building requires a C toolchain, `pkg-config`, and libudev and D-Bus development headers.
+On Debian/Ubuntu these are provided by
+`build-essential pkg-config libudev-dev libdbus-1-dev`.
 
 If opening the device fails with a permission error, add these narrowly scoped
 udev rules to `/etc/udev/rules.d/70-stream-deck-clock.rules` (requires administrator
@@ -115,7 +142,12 @@ cargo fmt --check
 
 Tests check clock digits at day boundaries, colon blinking, and the pixel-to-key
 mapping, plus colour rendering, press/release and touchscreen colour cycling,
-touch-strip padding, and date rollover, without requiring USB hardware.
+touch-strip padding, date rollover, media press/release handling, and playback-state
+icons, without requiring USB hardware.
+The MPRIS integration test starts its own private `dbus-daemon` and mock player to
+check command delivery, external state changes, player disappearance, and error
+recovery without touching your real media players. It requires `dbus-daemon`
+(provided by `dbus` on CachyOS/Arch).
 
 Fira Sans is bundled in `assets/` and embedded in the binary, so no system font
 installation is needed. Its SIL Open Font License is included in
